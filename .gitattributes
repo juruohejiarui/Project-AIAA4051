@@ -1,0 +1,7 @@
+# Reproduction policies fingerprint source bytes, including line endings.
+Baseline/** -text
+Explore/** -text
+Explore_direction2/** -text
+results/20261110/protocols/** -text
+results/final_project/fixed_ids.json -text
+results/final_project/protocols.json -text

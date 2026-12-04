@@ -218,3 +218,26 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Data, local dependencies, experiment logs, and release artifacts
+/Baseline/data/
+/Baseline/runs/
+/Explore/runs/
+/Explore_direction2/runs/
+/api/runtime/
+/api/runs/
+/local_model/state.json
+/.claude/settings.local.json
+/AIAA4051_26Fall_Final_Research_Projects.pdf
+
+# Keep reproduction code, fixed IDs, and protocol configuration in Git.
+# Download result artifacts and generated reports from the release.
+/results/*
+!/results/README.md
+!/results/20261110/
+/results/20261110/*
+!/results/20261110/protocols/
+!/results/final_project/
+/results/final_project/*
+!/results/final_project/protocols.json
+!/results/final_project/fixed_ids.json

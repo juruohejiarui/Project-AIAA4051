@@ -1,0 +1,10 @@
+{
+  "base_url_env": "QWEN_5090_BASE_URL",
+  "model": "Qwen/Qwen3.5-9B",
+  "api_key_env": "5090_QWEN_API_KEY",
+  "context_window": 8192,
+  "precision": "BF16",
+  "hardware": "RTX 5090",
+  "concurrency": 1,
+  "stream": false
+}

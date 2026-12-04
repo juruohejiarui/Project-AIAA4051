@@ -1,0 +1,8 @@
+# CPU-only client, tokenizer, and dataset preparation. No model weights or torch.
+-r Baseline/requirements.txt
+python-dotenv>=1.0,<2
+
+# Local screen progress and experiment telemetry
+tqdm>=4.66,<5
+tensorboard>=2.17,<3
+filelock>=3.13,<4

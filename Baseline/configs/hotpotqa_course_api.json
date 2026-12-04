@@ -1,0 +1,50 @@
+{
+  "dataset": "hotpotqa",
+  "seed": 42,
+  "rounds": 3,
+  "population_size": 2,
+  "train_batch_size": 100,
+  "failure_k": 3,
+  "max_attempts": 2,
+  "qa_max_tokens": 2048,
+  "operator_max_tokens": 3072,
+  "skill_max_tokens": 2048,
+  "feedback_max_tokens": 2048,
+  "qa_temperature": 0,
+  "operator_temperature": 0.6,
+  "top_p": 1,
+  "concurrency": 1,
+  "timeout_seconds": 300,
+  "gpu_ledger_path": "runs/gpu_accounting.jsonl",
+  "budget": {
+    "max_calls": 2000,
+    "max_generated_tokens": 2000000,
+    "max_wall_hours": 12
+  },
+  "pairing": {
+    "jaccard_threshold": 0.2,
+    "per_outcome_limit": 2
+  },
+  "model": {
+    "id": "qwen3.5-9b",
+    "revision": "Team deployment; weight revision undisclosed",
+    "base_url": "http://10.4.162.57:19198/v1",
+    "api_key_env": "OPENAI_API_KEY",
+    "tokenizer_path": "api/runtime/tokenizer",
+    "tokenizer_note": "Qwen/Qwen3.5-9B@c202236235762e1c871ad0ccb60c8ee5ba337b9a proxy for skill/feedback lengths only; hosted server usage is authoritative for request tokens",
+    "precision": "team-managed; undisclosed",
+    "server_version": "Team OpenAI-compatible API; deployment version undisclosed",
+    "extra_body": {
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      }
+    },
+    "allow_private_http": true,
+    "context_window": 32768,
+    "context_safety_tokens": 512,
+    "structured_operators": "json_schema"
+  },
+  "course_hotpotqa": true,
+  "backend": "api",
+  "api_retry_delay_seconds": 2.0
+}
