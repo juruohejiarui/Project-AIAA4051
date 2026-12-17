@@ -220,6 +220,7 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Data, local dependencies, experiment logs, and release artifacts
+/submission/
 /Baseline/data/
 /Baseline/runs/
 /Explore/runs/

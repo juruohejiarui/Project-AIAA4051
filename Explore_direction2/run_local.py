@@ -1,4 +1,6 @@
-"""Run original or diverse D on the local reproduction's pinned protocol."""
+"""
+在已有 Original 基线的固定实验协议下运行 B_diverse 等方案。
+"""
 import argparse
 from pathlib import Path
 import sys
@@ -12,6 +14,11 @@ from run_full import DATASETS, StageTelemetry, dataset_runtime, read, seal, writ
 
 
 def controls(dataset, reference):
+    """
+    作用：核对本地环境和原版 B 运行是否使用同一套协议与初始化。
+    输入：dataset：数据集名；reference：原版运行根目录。
+    返回：配置、数据目录、固定划分、协议签名、共享初始化目录和种群哈希组成的元组。
+    """
     config, data, splits, manifest = dataset_runtime(dataset, local=True)
     from baseline.budget import TokenCounter
     from baseline.io import digest
@@ -37,6 +44,11 @@ def controls(dataset, reference):
 
 
 def evaluate_frozen(reference, output, method, config, splits, shared, policy, telemetry):
+    """
+    作用：验证并冻结完整轮次与共同预算下的 skill，再运行或重用固定测试作答。
+    输入：reference、output：原版及当前运行目录；method：方案名；config：运行配置；splits：固定划分；shared：初始化目录；policy：实验记录；telemetry：指标记录器。
+    返回：None。写入 freeze.json、测试作答和 completed.json。
+    """
     from tqdm import tqdm
     from baseline.budget import Budget, TokenCounter
     from baseline.client import ChatClient
@@ -116,6 +128,11 @@ def evaluate_frozen(reference, output, method, config, splits, shared, policy, t
 
 
 def run(dataset, reference, output, method, *, diagnostics, check, test=False, regression_weight=1.25):
+    """
+    作用：配置选题器并运行 train/dev 演化，可继续冻结和评估测试集。
+    输入：dataset、reference、output、method：数据集、路径和方案；diagnostics：诊断模式；check：只检查；test：执行冻结测试；regression_weight：加权方案的退化权重。
+    返回：None。按选项写入运行状态、演化输出和评测结果。
+    """
     config, data, splits, signature, shared, population_hash = controls(dataset, reference)
     print(f"{dataset}: verified local B and shared initialization", flush=True)
     if check:
@@ -182,6 +199,11 @@ def run(dataset, reference, output, method, *, diagnostics, check, test=False, r
 
         class ObservedTrainer(CourseTrainer):
             def generation_train(self, population, generation):
+                """
+                作用：在本轮训练前，把父代传给所用反馈组件。
+                输入：population：本轮父代；generation：当前轮号。
+                返回：None。调用基类执行本轮训练。
+                """
                 if method == "A_contrast":
                     self.feedback.skills = {digest(parent.content): parent.content for parent in population}
                 if weighted or routes:
@@ -191,6 +213,11 @@ def run(dataset, reference, output, method, *, diagnostics, check, test=False, r
                 super().generation_train(population, generation)
 
             def evaluate_items(self, individual, items, split, generation, destination):
+                """
+                作用：包装基类的逐题评估，显示进度并记录指标。
+                输入：individual：当前 skill；items：题目；split：数据划分；generation：轮号；destination：输出目录。
+                返回：逐题评测记录列表。
+                """
                 with tqdm(items, ascii=True, unit="question",
                           desc=f"{dataset} {method} {split} g{generation} {individual.id}") as progress:
                     rows = super().evaluate_items(individual, progress, split, generation, destination)
