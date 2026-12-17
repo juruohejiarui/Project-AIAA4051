@@ -1,4 +1,3 @@
-"""Option B sampler for complementary answer-granularity failures."""
 from itertools import combinations
 from random import Random
 import re
@@ -21,11 +20,9 @@ def target_type(question):
 
 
 def boundary_case(row, cause):
-    """Identify only cited answer spans with a consistent containment direction."""
     if cause == "reference_conflict" or not row["format_ok"]:
         return None
     answer = normalize_answer(row["predicted_answer"])
-    # Pad normalized spans with spaces so containment respects token boundaries.
     context = f" {normalize_answer(row['visible_context'])} "
     golds = {normalize_answer(gold) for gold in row["gold_answers"]}
     if (not answer or not golds or "" in golds or answer in golds
@@ -52,8 +49,6 @@ class BoundaryFeedback(DiverseDisagreementFeedback):
         super().__init__(train_ids, condition="D_boundary", dataset=dataset)
 
     def select(self, rows, eligible, ordinary, k, seed):
-        # Start with the diverse batch so sparse boundary evidence can fall back
-        # to exactly the same selection and audit.
         fallback, fallback_priority, audit = super().select(rows, eligible, ordinary, k, seed)
         failures = {row["id"]: row for row in rows if row["id"] in audit["failure_labels"]}
         cases = {}
@@ -74,8 +69,6 @@ class BoundaryFeedback(DiverseDisagreementFeedback):
                                                            failures[right]["question"]) >= .80
                           for left, right in combinations(order, 2)}
 
-        # Two support cases teach one correction direction. The opposite case
-        # helps the optimizer avoid turning that correction into a universal rule.
         def candidate_triples():
             for direction, group in by_direction.items():
                 opposite = "extra_words" if direction == "missing_words" else "missing_words"
