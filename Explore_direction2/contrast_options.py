@@ -86,32 +86,71 @@ class ContrastInput(BaselineFeedback):
 
 
 class RepairSelection(DisagreementFeedback):
-    def __init__(self, ids,dataset):
-        super().__init__(ids,condition='B_repair',dataset=dataset)
+    """Choose a repairable training miss and try to corroborate its error type."""
+
+    def __init__(self, ids, dataset):
+        super().__init__(ids, condition="B_repair", dataset=dataset)
         self.seen = Counter()
 
     def observe(self, rows):
         super().observe(rows)
         self.by_key = {}
-        for r in rows:
-            self.by_key.setdefault(key(r), []).append(r)
+        for row in rows:
+            self.by_key.setdefault(key(row), []).append(row)
 
-    def select(self,rows,eligible,ordinary,k,seed):
-        pool=[r for r in rows if not r['em'] and not r['error'] and not r['provider_refusal']]
+    def select(self, rows, eligible, ordinary, k, seed):
+        pool = [row for row in rows
+                if not row["em"] and not row["error"] and not row["provider_refusal"]]
         Random(seed).shuffle(pool)
-        chosen=[]; roles=[]
-        def pick(r,role):
-            chosen.append(r); roles.append(role); pool.remove(r)
-        def signal(r):
-            if key(r) in self.successes: return 2
-            return int(any(x['f1']>r['f1'] and span(x,x['predicted_answer']) and gold_span(x) for x in self.by_key[key(r)])) if gold_span(r) else 0
+        chosen, roles = [], []
+
+        def pick(row, role):
+            chosen.append(row)
+            roles.append(role)
+            pool.remove(row)
+
+        def exposure_count(row):
+            return self.seen[(row["skill_hash"], key(row))]
+
+        def repair_evidence(row):
+            # A same-question success is the strongest evidence. Otherwise a
+            # closer answer only counts when both reference and answer are cited.
+            if key(row) in self.successes:
+                return 2
+            return int(bool(gold_span(row)) and any(
+                peer["f1"] > row["f1"] and span(peer, peer["predicted_answer"])
+                and gold_span(peer) for peer in self.by_key[key(row)]
+            ))
+
         if pool and k:
-            first=max(pool,key=lambda r:(signal(r), bool(gold_span(r)), -self.seen[(r['skill_hash'],key(r))]))
-            pick(first,'repair' if signal(first) else 'evidence fallback')
-            kind=mismatch(first)
-            support=[r for r in pool if kind and mismatch(r)==kind and jaccard(first['question'],r['question']) < .65]
-            if support and len(chosen)<k: pick(support[0],'corroboration')
-        while pool and len(chosen)<k:
-            pick(max(pool,key=lambda r:(all(jaccard(r['question'],s['question'])<.65 for s in chosen), -self.seen[(r['skill_hash'],key(r))],bool(gold_span(r)), all(x['em']==0 for x in self.by_key[key(r)]))), 'exploration')
-        for r in chosen: self.seen[(r['skill_hash'],key(r))]+=1
-        return {r['id'] for r in chosen},[r for r in chosen if signal(r)],{'slots':list(zip(roles,[r['id'] for r in chosen]))}
+            anchor = max(pool, key=lambda row: (
+                repair_evidence(row), bool(gold_span(row)), -exposure_count(row)
+            ))
+            pick(anchor, "repair" if repair_evidence(anchor) else "evidence fallback")
+
+            error_kind = mismatch(anchor)
+            supporting_cases = [
+                row for row in pool if error_kind and mismatch(row) == error_kind
+                and jaccard(anchor["question"], row["question"]) < .65
+            ]
+            if supporting_cases and len(chosen) < k:
+                pick(supporting_cases[0], "corroboration")
+
+        def exploration_rank(row):
+            # Fill remaining slots with distinct, underused examples. A miss
+            # shared by both parents can still provide a useful exploration case.
+            return (
+                all(jaccard(row["question"], selected["question"]) < .65 for selected in chosen),
+                -exposure_count(row),
+                bool(gold_span(row)),
+                all(peer["em"] == 0 for peer in self.by_key[key(row)]),
+            )
+
+        while pool and len(chosen) < k:
+            pick(max(pool, key=exploration_rank), "exploration")
+        for row in chosen:
+            self.seen[(row["skill_hash"], key(row))] += 1
+        chosen_ids = [row["id"] for row in chosen]
+        return set(chosen_ids), [row for row in chosen if repair_evidence(row)], {
+            "slots": list(zip(roles, chosen_ids)),
+        }

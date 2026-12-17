@@ -34,6 +34,7 @@ Return only JSON: {"routes":[{"id":"input id","target":"place","steps":["locatio
 
 
 def verified_route(proposal, context):
+    # Require a verbatim evidence span before using a model-suggested route.
     target, steps, quote = (proposal.get(field) for field in ("target", "steps", "quote"))
     if (proposal.get("confidence") not in ("medium", "high")
             or not isinstance(target, str) or target not in TARGETS
@@ -62,6 +63,8 @@ def route_pools(failures, labels, routes, own_rows, all_rows, regressions):
         other = route is not None and any(p == route for p, _ in known_other)
         kind, level = labels[qid]
         reliable = kind != "reference_conflict" and level != "low"
+        # A current-skill success shows a route exists. A gap needs at least
+        # two different misses and no current-skill success on that route.
         bucket = "ordinary"
         if kind != "reference_conflict" and qid in regressions:
             bucket = "regression"
@@ -257,6 +260,8 @@ class RouteFeedback(DisagreementFeedback):
                     item["pool"] == "regression", {"low": 0, "medium": 1, "high": 2}[item["confidence"]],
                     qid in priority, len(item["current_skill_failure_ids"]))
 
+        # Fill each specialized slot first, then backfill all remaining slots
+        # from the same ranked pool. Seeded order is the last tie-breaker.
         for slot in ("unstable", "gap", *["additional"] * max(0, k - 2))[:k]:
             assigned = ((pools["regression"] or pools["unstable"]) if slot == "unstable"
                         else pools["gap"] if slot == "gap" else [])

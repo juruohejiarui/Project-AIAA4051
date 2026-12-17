@@ -22,6 +22,7 @@ def valid(row):
 
 
 def is_regression(previous, current):
+    """Compare valid answers to the same question and context along one lineage."""
     return (previous is not None and key(previous) == key(current) and valid(previous)
             and valid(current) and previous["em"] == 1 and current["em"] == 0)
 
@@ -141,6 +142,8 @@ class WeightedFeedback(DiverseDisagreementFeedback):
         for qid, (kind, _) in labels.items():
             lifetime.setdefault(kind, set()).add(qid)
             self.current_causes[kind].add(qid)
+        # Smooth the current distribution with four pseudo-observations drawn
+        # from the history of distinct question IDs for each error type.
         prior_total = sum(map(len, lifetime.values()))
         distribution = {kind: (count + 4 * len(lifetime[kind]) / max(1, prior_total)) / (len(failures) + 4)
                         for kind, count in current.items()}
@@ -148,22 +151,24 @@ class WeightedFeedback(DiverseDisagreementFeedback):
         for row in failures:
             qid = row["id"]
             kind, confidence = labels[qid]
-            evidence = {"low": 0.2, "medium": 0.65, "high": 1.0}[confidence]
-            importance = distribution[kind]
-            sibling = qid in priority
+            evidence_weight = {"low": 0.2, "medium": 0.65, "high": 1.0}[confidence]
+            smoothed_frequency = distribution[kind]
+            sibling_solved = qid in priority
             regressed = qid in self.active_regressions
-            score = evidence * (0.60 + 2 * importance) + 0.35 * sibling + self.regression_weight * regressed
+            score = evidence_weight * (0.60 + 2 * smoothed_frequency) + 0.35 * sibling_solved + self.regression_weight * regressed
             if kind == "reference_conflict":
                 score = 0
             weights[qid] = {
-                "kind": kind, "confidence": confidence, "importance": importance, "evidence": evidence,
-                "sibling_correct": sibling, "regression": regressed, "base_score": score,
+                "kind": kind, "confidence": confidence, "importance": smoothed_frequency, "evidence": evidence_weight,
+                "sibling_correct": sibling_solved, "regression": regressed, "base_score": score,
                 "pool": "probe" if qid in self.probes else "batch",
             }
 
         order = Random(seed).sample(list(weights), len(weights))
         ranked = sorted(order, key=lambda qid: weights[qid]["base_score"], reverse=True)
         selected, covered, choices = [], Counter(), []
+        # Discount types already selected. The first slot can still prioritize
+        # a measured regression or a miss another parent solved.
         for _ in range(min(k, len(order))):
             def marginal(qid):
                 kind = weights[qid]["kind"]

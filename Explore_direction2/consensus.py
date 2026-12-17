@@ -1,4 +1,8 @@
-"""Replay a frozen B → proposal → B-candidate agreement policy."""
+"""Replay a frozen inference policy using the baseline, a challenger, and a reviewer.
+
+The reviewer is selected from the original optimizer's archived candidates.
+Development observations determine the policy. Test observations measure it.
+"""
 import argparse
 from collections import Counter
 from pathlib import Path
@@ -9,6 +13,7 @@ from run_full import DATASETS, StageTelemetry, read, seal, write
 
 
 def answer(row):
+    """Return the normalized answer, or an empty string for an unusable response."""
     from baseline.evaluation import normalize_answer
     if row and row["format_ok"] and not row["error"] and not row["provider_refusal"]:
         return normalize_answer(row["predicted_answer"])
@@ -16,11 +21,13 @@ def answer(row):
 
 
 def review_needed(base, diverse):
+    """Spend a reviewer call only on a valid challenger answer that disagrees."""
     proposed = answer(diverse)
     return bool(proposed and proposed != answer(base))
 
 
 def decide(base, diverse, reviewer):
+    """Accept the challenger on reviewer agreement and return an audit reason."""
     if review_needed(base, diverse) and answer(diverse) == answer(reviewer):
         return diverse, "override"
     if not answer(diverse):
@@ -31,6 +38,7 @@ def decide(base, diverse, reviewer):
 
 
 def paired(rows, ids):
+    """Require matching IDs and order before comparing archived observations."""
     if [row["id"] for row in rows] != ids:
         raise ValueError("Prediction IDs differ from the fixed split")
     return rows
@@ -40,8 +48,8 @@ def freeze(dataset, reference, proposal_dir, method, output, signature, shared, 
     from baseline.io import digest
     from part3_analysis import checkpoint_data
 
-    b_run, d_run = reference / "B", proposal_dir / method
-    sources = (b_run, d_run)
+    baseline_run, challenger_run = reference / "B", proposal_dir / method
+    sources = (baseline_run, challenger_run)
     skills = [(s / "best_skill.md").read_text(encoding="utf-8") for s in sources]
     proposal_freeze = read(proposal_dir / "freeze.json")
     if proposal_freeze["skills"][method] != skills[1]:
@@ -50,27 +58,39 @@ def freeze(dataset, reference, proposal_dir, method, output, signature, shared, 
         summary = read(source / "summary.json")
         if summary["status"] != "completed" or any(summary[k] != v for k, v in signature.items()):
             raise ValueError(f"Incompatible development run: {source}")
-    b, d = [paired(read(s / "final_dev_outputs.json"), ids) for s in sources]
-    _, records, evaluations = checkpoint_data(b_run, shared)
+    baseline_dev, challenger_dev = [
+        paired(read(run / "final_dev_outputs.json"), ids) for run in sources
+    ]
+    # Read all recorded generations, including candidates eliminated before the
+    # final population. Only distinct evolved skills can act as the reviewer.
+    _, records, evaluations = checkpoint_data(baseline_run, shared)
     ranked = []
-    seen = set(skills)
+    seen_skill_texts = set(skills)
     distinct_proposal = skills[0] != skills[1]
     for record in records.values() if distinct_proposal else ():
         candidate = record["content"]
-        if candidate in seen or not candidate.strip() or record["generation"] == 0:
+        if candidate in seen_skill_texts or not candidate.strip() or record["generation"] == 0:
             continue
-        seen.add(candidate)
-        review = paired(evaluations[record["id"]], ids)
-        outcomes = [(old["em"], decide(old, proposal, other)[0]["em"])
-                    for old, proposal, other in zip(b, d, review)]
-        repairs = sum(a == 0 and z == 1 for a, z in outcomes)
-        regressions = sum(a == 1 and z == 0 for a, z in outcomes)
+        seen_skill_texts.add(candidate)
+        reviewer_dev = paired(evaluations[record["id"]], ids)
+        # Measure the whole gate against the baseline on the same dev items.
+        # Standalone reviewer accuracy is only a tie-breaker.
+        outcomes = [
+            (baseline_row["em"], decide(baseline_row, challenger_row, reviewer_row)[0]["em"])
+            for baseline_row, challenger_row, reviewer_row in zip(
+                baseline_dev, challenger_dev, reviewer_dev
+            )
+        ]
+        repairs = sum(before == 0 and after == 1 for before, after in outcomes)
+        regressions = sum(before == 1 and after == 0 for before, after in outcomes)
         ranked.append((record, repairs, regressions))
     if distinct_proposal and not ranked:
         raise ValueError("No distinct evolved B candidate available")
-    winner = max(ranked, key=lambda entry: (
-        entry[1] - entry[2], -entry[2], entry[0]["val_hard"], entry[0]["val_soft"],
-    ), default=None)
+    def reviewer_rank(entry):
+        record, repairs, regressions = entry
+        return repairs - regressions, -regressions, record["val_hard"], record["val_soft"]
+
+    winner = max(ranked, key=reviewer_rank, default=None)
     reviewer = winner[0] if winner else None
     result = {
         "dataset": dataset, "settings": signature,
@@ -108,7 +128,8 @@ def replay(dataset, reference, proposal_dir, output, *, method="D_diverse", revi
                         [item["id"] for item in splits["dev"]])
         skills = locked["skills"]
         distinct_proposal = skills["B"] != skills[method]
-        b_dir, d_dir = reference / "test/B", proposal_dir / "test" / method
+        baseline_dir = reference / "test/B"
+        challenger_dir = proposal_dir / "test" / method
         cache_valid = False
         if distinct_proposal and review_cache is not None:
             prior = read(review_cache / "freeze.json")
@@ -116,7 +137,10 @@ def replay(dataset, reference, proposal_dir, output, *, method="D_diverse", revi
                            and prior["skills"]["reviewer"] == skills["reviewer"])
         questions = splits["test"]
         ids = [item["id"] for item in questions]
-        b, d = [paired(read(path / "outputs.json"), ids) for path in (b_dir, d_dir)]
+        # The baseline and challenger have already answered the frozen test set.
+        baseline_test, challenger_test = [
+            paired(read(run / "outputs.json"), ids) for run in (baseline_dir, challenger_dir)
+        ]
         counter = TokenCounter(config["model"]["tokenizer_path"])
         dest = output / "reviewer"
         budget = Budget(dest / "ledger.jsonl", config["budget"])
@@ -138,12 +162,14 @@ def replay(dataset, reference, proposal_dir, output, *, method="D_diverse", revi
             telemetry.scalar("stage/state", 0, 0)
             write(output / "queue_state.json", {"status": "running", "stage": "replay"})
             for step, (item, old, proposal) in enumerate(
-                    tqdm(zip(questions, b, d), total=len(ids), ascii=True, unit="question", desc=dataset), 1):
+                    tqdm(zip(questions, baseline_test, challenger_test), total=len(ids), ascii=True, unit="question", desc=dataset), 1):
                 verify(old, item, "B")
                 verify(proposal, item, method)
                 qid = item["id"]
                 reviewer = None
                 if distinct_proposal and review_needed(old, proposal):
+                    # Prefer a completed local response or a compatible archive.
+                    # Only the missing third response triggers a new call.
                     path = dest / "predictions" / qid / "result.json"
                     reviewer = read(path) if path.exists() else None
                     if (reviewer is None or reviewer["error"]) and cache_valid:
@@ -170,12 +196,14 @@ def replay(dataset, reference, proposal_dir, output, *, method="D_diverse", revi
                                   "reviewer": reviewer["raw_response"] if reviewer else None,
                                   "em": {"B": old["em"], method: proposal["em"], "consensus": chosen["em"]}})
             metrics = checked_rows(selected, dataset)
-            checked_rows(b, dataset)
-            checked_rows(d, dataset)
+            checked_rows(baseline_test, dataset)
+            checked_rows(challenger_test, dataset)
+            # Deployment cost counts both initial answers even when replay can
+            # read them for free. Both decision outcomes below used a reviewer.
             reviews = decisions["override"] + decisions["unconfirmed"]
             write(output / "paired_dialogues.json", audit)
             write(output / "completed.json", {
-                "metrics": metrics, "B": compare(b, selected), method: compare(d, selected),
+                "metrics": metrics, "B": compare(baseline_test, selected), method: compare(challenger_test, selected),
                 "decisions": dict(decisions), "reviewer_cost": budget.totals(),
                 "mean_deployment_calls": (2 + reviews / len(ids)) if distinct_proposal else 1,
                 "review_cache": str(review_cache) if cache_valid else None, "reused_reviews": reused_reviews,

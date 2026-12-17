@@ -7,10 +7,13 @@ from baseline.feedback import BaselineFeedback, selected_failures
 
 
 def key(row):
+    """Identify one question with exactly the evidence seen by the solver."""
     return row["id"], row["visible_context_hash"]
 
 
 class DisagreementFeedback(BaselineFeedback):
+    """Prefer misses that the other parent solved in the same training round."""
+
     def __init__(self, train_ids, condition="D", dataset="searchqa"):
         self.train_ids = set(train_ids)
         self.condition = condition
@@ -46,6 +49,8 @@ class DisagreementFeedback(BaselineFeedback):
                or r["dataset"] != self.dataset or r["id"] not in self.train_ids or r["cached"] for r in rows):
             raise ValueError("Parent observations do not belong to the active training round")
         k = config["failure_k"]
+        # Claim that a miss is repairable only when the other parent succeeded
+        # on this question with the same visible context.
         eligible = [r for r in rows if r["em"] == 0 and not r["error"] and not r["provider_refusal"]
                     and key(r) in self.successes]
         ordinary = selected_failures(rows, k, seed)
@@ -86,6 +91,8 @@ def failure_label(row):
 
 
 class DiverseDisagreementFeedback(DisagreementFeedback):
+    """Build a small feedback batch with as many supported error types as possible."""
+
     def __init__(self, train_ids, condition="D_diverse", dataset="searchqa"):
         super().__init__(train_ids, condition, dataset)
         self.diagnoser = None
@@ -103,19 +110,22 @@ class DiverseDisagreementFeedback(DisagreementFeedback):
         order = Random(seed).sample(failures, len(failures))
         remaining = {row["id"]: row for row in order}
         selected, priority = [], []
-        covered = set()
+        covered_causes = set()
 
+        # These types describe observable errors. Low confidence and conflicting
+        # references should not earn credit for covering a new cause.
         def quality(row):
             kind, confidence = labels[row["id"]]
             if kind == "reference_conflict":
                 return False, -1
-            return confidence != "low" and kind not in covered, {"low": 0, "medium": 1, "high": 2}[confidence]
+            return confidence != "low" and kind not in covered_causes, {"low": 0, "medium": 1, "high": 2}[confidence]
 
         while remaining and len(selected) < k:
             ranked = list(remaining.values())
-            in_pool = [row for row in ranked if row["id"] in priority_candidates]
-            if not selected and in_pool:
-                choice = max(in_pool, key=quality)
+            sibling_solvable = [row for row in ranked if row["id"] in priority_candidates]
+            if not selected and sibling_solvable:
+                # Reserve the first slot for a sibling-solvable miss when available.
+                choice = max(sibling_solvable, key=quality)
             else:
                 # A new supported cause outranks a repeated one. Within equal
                 # novelty, prefer eligible rows while priority slots remain.
@@ -131,12 +141,12 @@ class DiverseDisagreementFeedback(DisagreementFeedback):
             selected.append(qid)
             kind, confidence = labels[qid]
             if confidence != "low" and kind != "reference_conflict":
-                covered.add(kind)
+                covered_causes.add(kind)
             del remaining[qid]
         return set(selected), priority, {
             "selection_order": selected,
             "failure_labels": {qid: {"kind": kind, "confidence": confidence}
                                for qid, (kind, confidence) in labels.items()},
-            "covered_causes": sorted(covered),
+            "covered_causes": sorted(covered_causes),
             **diagnosis_audit,
         }
